@@ -35,7 +35,7 @@ jobs:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          command_timeout: 60m
+          command_timeout: 10m
           envs: AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,AWS_SESSION_TOKEN,AWS_REGION,AWS_DEFAULT_REGION,SPRING_DATASOURCE_URL,SPRING_DATASOURCE_USERNAME,SPRING_DATASOURCE_PASSWORD,MOVIE_SERVICE_URL,TICKET_SERVICE_URL,NOTIFICATION_SERVICE_URL,KINESIS_STREAM_VENTAS,KINESIS_STREAM_SECURITY_LOGS,INTERNAL_API_TOKEN,AZURE_AUTH_ENABLED,AZURE_CLIENT_ID,AZURE_TENANT_ID,AZURE_APP_ID_URI,AZURE_AD_ISSUER_URI,AZURE_AD_JWK_SET_URI
           script: |
             set -euo pipefail
@@ -44,6 +44,9 @@ jobs:
             flock -x -w 1800 9
             echo "==> Lock adquirido $LOCKFILE (deploy notification-service)"
             cd /opt/pasalapeli/pasalapeli-database
+            git fetch --prune origin
+            git reset --hard origin/main
+            cd /opt/pasalapeli/pasalapeli-notification-service
             git fetch --prune origin
             git reset --hard origin/main
             set +u
@@ -57,5 +60,7 @@ jobs:
             fi
             set -u
             export FORCE_ENV=true
-            bash scripts/bootstrap-ec2.sh
+            cd /opt/pasalapeli/pasalapeli-database
+            docker compose up -d notification-service
+            echo "==> notification-service desplegado en EC2-APPS"
             flock -u 9
