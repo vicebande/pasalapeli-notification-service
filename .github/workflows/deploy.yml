@@ -22,58 +22,40 @@ jobs:
           args: -Dsonar.qualitygate.wait=true
 
   deploy:
-    name: Deploy notification-service to EKS
+    name: Deploy notification-service to EC2
     needs: quality
     runs-on: ubuntu-latest
-    env:
-      AWS_REGION: us-east-1
-      CLUSTER_NAME: pasalapeli-cluster
-      ECR_IMAGE: 439738332704.dkr.ecr.us-east-1.amazonaws.com/pasalapeli-images/notification-service:latest
-      DEPLOYMENT_NAME: pasalapeli-notification-service
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+      - name: Deploy via SSH to EC2-APPS
+        uses: appleboy/ssh-action@v1.0.3
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          aws-region: us-east-1
-
-      - name: Login to Amazon ECR
-        id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Build and push Docker image
-        run: |
-          docker build -t $ECR_IMAGE .
-          docker push $ECR_IMAGE
-
-      - name: Update kubeconfig
-        run: aws eks update-kubeconfig --name $CLUSTER_NAME --region $AWS_REGION
-
-      - name: Create K8s secrets (idempotent)
-        run: |
-          kubectl create secret generic pasalapeli-db-secret \
-            --from-literal=SPRING_DATASOURCE_URL="${{ secrets.SPRING_DATASOURCE_URL }}" \
-            --from-literal=SPRING_DATASOURCE_USERNAME="${{ secrets.SPRING_DATASOURCE_USERNAME }}" \
-            --from-literal=SPRING_DATASOURCE_PASSWORD="${{ secrets.SPRING_DATASOURCE_PASSWORD }}" \
-            --dry-run=client -o yaml | kubectl apply -f -
-          kubectl create secret generic pasalapeli-aws-secret \
-            --from-literal=AWS_ACCESS_KEY_ID="${{ secrets.AWS_ACCESS_KEY_ID }}" \
-            --from-literal=AWS_SECRET_ACCESS_KEY="${{ secrets.AWS_SECRET_ACCESS_KEY }}" \
-            --from-literal=AWS_SESSION_TOKEN="${{ secrets.AWS_SESSION_TOKEN }}" \
-            --from-literal=AWS_REGION=us-east-1 \
-            --from-literal=AWS_DEFAULT_REGION=us-east-1 \
-            --dry-run=client -o yaml | kubectl apply -f -
-          kubectl create secret generic pasalapeli-internal-token-secret \
-            --from-literal=INTERNAL_API_TOKEN="${{ secrets.INTERNAL_API_TOKEN }}" \
-            --dry-run=client -o yaml | kubectl apply -f -
-
-      - name: Deploy to EKS
-        run: |
-          kubectl apply -f k8s-manifests/
-          kubectl rollout restart deployment/$DEPLOYMENT_NAME
-          kubectl rollout status deployment/$DEPLOYMENT_NAME --timeout=180s
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 60m
+          envs: AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,AWS_SESSION_TOKEN,AWS_REGION,AWS_DEFAULT_REGION,SPRING_DATASOURCE_URL,SPRING_DATASOURCE_USERNAME,SPRING_DATASOURCE_PASSWORD,MOVIE_SERVICE_URL,TICKET_SERVICE_URL,NOTIFICATION_SERVICE_URL,KINESIS_STREAM_VENTAS,KINESIS_STREAM_SECURITY_LOGS,INTERNAL_API_TOKEN,AZURE_AUTH_ENABLED,AZURE_CLIENT_ID,AZURE_TENANT_ID,AZURE_APP_ID_URI,AZURE_AD_ISSUER_URI,AZURE_AD_JWK_SET_URI
+          script: |
+            set -euo pipefail
+            LOCKFILE=/tmp/pasalapeli-deploy.lock
+            exec 9>"$LOCKFILE"
+            flock -x -w 1800 9
+            echo "==> Lock adquirido $LOCKFILE (deploy notification-service)"
+            cd /opt/pasalapeli/pasalapeli-database
+            git fetch --prune origin
+            git reset --hard origin/main
+            set +u
+            if [ -f /opt/pasalapeli/pasalapeli-database/.env ]; then
+              while IFS='=' read -r _key _val; do
+                case "$_key" in ''|\#*) continue;; esac
+                if [ -z "${!_key:-}" ]; then
+                  export "$_key=$_val"
+                fi
+              done < /opt/pasalapeli/pasalapeli-database/.env
+            fi
+            set -u
+            export FORCE_ENV=true
+            bash scripts/bootstrap-ec2.sh
+            flock -u 9
